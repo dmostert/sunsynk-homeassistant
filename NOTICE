@@ -1,0 +1,10 @@
+This Home Assistant integration is derived from and depends on:
+
+  kellerza/sunsynk
+  https://github.com/kellerza/sunsynk
+  Copyright Johann Kellerman and contributors
+  Licensed under the Apache License, Version 2.0
+
+The sensor definitions, register handling, inverter identity logic, connection
+schemes and sensor group presets originate from that project. See LICENSE for
+the full Apache License 2.0 text.

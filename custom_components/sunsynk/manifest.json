@@ -1,0 +1,12 @@
+{
+  "domain": "sunsynk",
+  "name": "Sunsynk",
+  "codeowners": ["@dmostert"],
+  "config_flow": true,
+  "documentation": "https://github.com/dmostert/sunsynk-homeassistant",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/dmostert/sunsynk-homeassistant/issues",
+  "requirements": ["sunsynk==1.3.0", "pysolarmanv5==3.0.6"],
+  "version": "0.1.0"
+}

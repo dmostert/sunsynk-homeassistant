@@ -1,0 +1,107 @@
+{
+  "config": {
+    "flow_title": "Sunsynk inverter",
+    "step": {
+      "user": {
+        "title": "Sunsynk",
+        "description": "Choose how Home Assistant should connect to your Sunsynk/Deye inverter.",
+        "menu_options": {
+          "tcp": "Modbus TCP",
+          "serial": "Serial RS485",
+          "solarman": "Solarman Wi-Fi dongle"
+        }
+      },
+      "tcp": {
+        "title": "Connect over Modbus TCP",
+        "description": "Connect to the inverter or a Modbus TCP gateway.",
+        "data": {
+          "name": "Name (optional)",
+          "host": "Host",
+          "port": "Port",
+          "modbus_id": "Modbus device ID"
+        },
+        "data_description": {
+          "name": "Friendly name for the inverter. Leave empty to use the inverter serial number.",
+          "modbus_id": "Modbus server/device ID of the inverter (usually 1)."
+        }
+      },
+      "serial": {
+        "title": "Connect over serial RS485",
+        "description": "Connect using a USB RS485 adapter or serial device.",
+        "data": {
+          "name": "Name (optional)",
+          "device": "Serial device",
+          "baudrate": "Baud rate",
+          "modbus_id": "Modbus device ID"
+        },
+        "data_description": {
+          "name": "Friendly name for the inverter. Leave empty to use the inverter serial number.",
+          "device": "Path to the serial device, for example /dev/ttyUSB0.",
+          "modbus_id": "Modbus server/device ID of the inverter (usually 1)."
+        }
+      },
+      "solarman": {
+        "title": "Connect to a Solarman dongle",
+        "description": "Connect to a Solarman Wi-Fi dongle on the local network.",
+        "data": {
+          "name": "Name (optional)",
+          "host": "Host",
+          "port": "Port",
+          "dongle_serial_number": "Dongle serial number",
+          "modbus_id": "Modbus device ID"
+        },
+        "data_description": {
+          "name": "Friendly name for the inverter. Leave empty to use the inverter serial number.",
+          "host": "IP address or hostname of the Solarman dongle.",
+          "port": "Solarman dongle TCP port (usually 8899).",
+          "dongle_serial_number": "Serial number printed on the Solarman logger/dongle.",
+          "modbus_id": "Modbus server/device ID of the inverter (usually 1)."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to the inverter or read its identity.",
+      "unknown": "Unexpected error; check the Home Assistant logs for details."
+    },
+    "abort": {
+      "already_configured": "This inverter is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Sunsynk options",
+        "data": {
+          "update_interval": "Update interval (seconds)",
+          "sensor_groups": "Sensor groups",
+          "extra_sensors": "Extra sensors",
+          "sensor_definitions": "Sensor definitions profile",
+          "sensor_overrides": "Sensor overrides",
+          "timeout": "Modbus timeout (seconds)",
+          "read_attempts": "Read attempts",
+          "allow_gap": "Maximum register gap",
+          "batch_size": "Read batch size",
+          "message_spacing": "Message spacing (seconds)",
+          "prog_time_interval": "Program time step (minutes)",
+          "number_mode": "Number entity mode",
+          "manufacturer": "Manufacturer"
+        },
+        "data_description": {
+          "update_interval": "How often the inverter is polled.",
+          "sensor_groups": "Preset groups of sensors to create entities for. The default selection includes PV1, PV2 and Prog 1-6 settings.",
+          "extra_sensors": "Comma or newline separated individual sensor IDs or group names, in addition to the selected groups.",
+          "sensor_definitions": "Auto-detect from the inverter identity, or force a specific profile.",
+          "sensor_overrides": "Optional attribute overrides, one per line, in the form sensor.attribute=value.",
+          "timeout": "Seconds to wait for each Modbus read or write attempt.",
+          "read_attempts": "Number of attempts per Modbus read or write.",
+          "allow_gap": "Maximum register address gap included in a single read.",
+          "batch_size": "Maximum number of registers read in one request.",
+          "message_spacing": "Pause after each Modbus reply. Increase on flaky RS485 links.",
+          "prog_time_interval": "Step in minutes for program time selectors.",
+          "number_mode": "How writable number entities are displayed.",
+          "manufacturer": "Manufacturer name shown on the Home Assistant device."
+        }
+      }
+    }
+  }
+}
