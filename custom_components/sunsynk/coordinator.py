@@ -17,7 +17,7 @@ from homeassistant.helpers.update_coordinator import (
 
 from sunsynk import RWSensor, Sensor, Sunsynk, ValType
 from sunsynk.helpers import patch_bitmask
-from sunsynk.state import InverterState
+from sunsynk.state import InverterState, group_sensors
 
 from .const import (
     CONF_MANUFACTURER,
@@ -27,12 +27,28 @@ from .const import (
     DEFAULT_MANUFACTURER,
     DEFAULT_NUMBER_MODE,
     DEFAULT_PROG_TIME_INTERVAL,
+    DEFAULT_READ_ATTEMPTS,
+    DEFAULT_TIMEOUT,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
 )
-from .inverter import InverterIdentity
+from .inverter import InverterIdentity, async_reset_sunsynk_connection
 
 _LOGGER = logging.getLogger(__name__)
+
+CONNECTION_ATTEMPTS = 2
+RETRY_DELAY = 1.0
+MIN_READ_TIMEOUT = 10.0
+READ_TIMEOUT_MARGIN = 5.0
+
+
+def _format_error(err: BaseException) -> str:
+    """Return a compact, useful description of a read error."""
+    if isinstance(err, BaseExceptionGroup):
+        inner = "; ".join(_format_error(item) for item in err.exceptions)
+        return f"{err.message}: {inner}" if inner else str(err)
+    detail = str(err).strip()
+    return detail or type(err).__name__
 
 
 class SunsynkCoordinator(DataUpdateCoordinator[dict[Sensor, ValType]]):
@@ -59,6 +75,24 @@ class SunsynkCoordinator(DataUpdateCoordinator[dict[Sensor, ValType]]):
         self.profile = profile
         self.serial = identity.serial or entry.entry_id
         self._io_lock = asyncio.Lock()
+        self._group_count = len(
+            list(
+                group_sensors(
+                    sensors,
+                    allow_gap=sunsynk.allow_gap,
+                    max_group_size=sunsynk.read_sensors_batch_size,
+                )
+            )
+        )
+        timeout = float(getattr(sunsynk, "timeout", DEFAULT_TIMEOUT) or DEFAULT_TIMEOUT)
+        attempts = int(
+            getattr(sunsynk, "read_attempts", DEFAULT_READ_ATTEMPTS)
+            or DEFAULT_READ_ATTEMPTS
+        )
+        self._read_timeout = max(
+            MIN_READ_TIMEOUT, timeout * attempts + READ_TIMEOUT_MARGIN
+        )
+        self.connection_resets = 0
 
         options = entry.options
         self.number_mode = str(options.get(CONF_NUMBER_MODE, DEFAULT_NUMBER_MODE))
@@ -96,17 +130,69 @@ class SunsynkCoordinator(DataUpdateCoordinator[dict[Sensor, ValType]]):
             serial_number=self.identity.serial or None,
         )
 
+    def _is_partial_read_error(self, err: ExceptionGroup) -> bool:
+        """Return True if some register groups succeeded despite the error."""
+        if getattr(err, "message", "") != "Errors reading sensors":
+            return False
+        return len(err.exceptions) < self._group_count
+
+    async def _reset_connection(self) -> None:
+        """Drop a failed link so the next request reconnects."""
+        self.connection_resets += 1
+        await async_reset_sunsynk_connection(self.sunsynk)
+
     async def _async_update_data(self) -> dict[Sensor, ValType]:
-        """Read all tracked sensors from the inverter."""
+        """Read all tracked sensors, retrying with a fresh connection."""
+        last_error: Exception | None = None
         async with self._io_lock:
-            try:
-                await self.sunsynk.connect()
-                await self.sunsynk.read_sensors(self.sensors)
-            except Exception as err:
-                raise UpdateFailed(
-                    f"Error communicating with inverter {self.entry.title}: {err}"
-                ) from err
-            return dict(self.state.values)
+            for attempt in range(1, CONNECTION_ATTEMPTS + 1):
+                try:
+                    async with asyncio.timeout(self._read_timeout):
+                        await self.sunsynk.connect()
+                        await self.sunsynk.read_sensors(self.sensors)
+                except ExceptionGroup as err:
+                    if self._is_partial_read_error(err):
+                        _LOGGER.warning(
+                            "Partial read from inverter %s: %d of %d register "
+                            "groups failed (%s); keeping successful sensor values",
+                            self.entry.title,
+                            len(err.exceptions),
+                            self._group_count,
+                            _format_error(err),
+                        )
+                        await self._reset_connection()
+                        return dict(self.state.values)
+                    last_error = err
+                except Exception as err:
+                    last_error = err
+                else:
+                    if attempt > 1:
+                        _LOGGER.info(
+                            "Reconnected to inverter %s on attempt %d/%d",
+                            self.entry.title,
+                            attempt,
+                            CONNECTION_ATTEMPTS,
+                        )
+                    return dict(self.state.values)
+
+                assert last_error is not None
+                _LOGGER.warning(
+                    "Read attempt %d/%d failed for inverter %s: %s; resetting "
+                    "the connection",
+                    attempt,
+                    CONNECTION_ATTEMPTS,
+                    self.entry.title,
+                    _format_error(last_error),
+                )
+                await self._reset_connection()
+                if attempt < CONNECTION_ATTEMPTS:
+                    await asyncio.sleep(RETRY_DELAY)
+
+        assert last_error is not None
+        raise UpdateFailed(
+            f"Error communicating with inverter {self.entry.title} after "
+            f"{CONNECTION_ATTEMPTS} attempts: {_format_error(last_error)}"
+        ) from last_error
 
     def _expected_registers(self, sensor: RWSensor, value: ValType) -> dict[int, int]:
         """Return the register values expected after writing ``value``."""
@@ -130,10 +216,19 @@ class SunsynkCoordinator(DataUpdateCoordinator[dict[Sensor, ValType]]):
             try:
                 expected = self._expected_registers(sensor, value)
                 already_matches = self._write_applied(sensor, expected)
-                await self.sunsynk.connect()
-                await self.sunsynk.write_sensor(sensor, value)
             except Exception as err:
                 detail = str(err).strip() or type(err).__name__
+                raise HomeAssistantError(
+                    f"Failed to set {sensor.name} to {value}: {detail}"
+                ) from err
+
+            try:
+                async with asyncio.timeout(self._read_timeout):
+                    await self.sunsynk.connect()
+                    await self.sunsynk.write_sensor(sensor, value)
+            except Exception as err:
+                await self._reset_connection()
+                detail = _format_error(err)
                 raise HomeAssistantError(
                     f"Failed to set {sensor.name} to {value}: {detail}"
                 ) from err
@@ -144,19 +239,22 @@ class SunsynkCoordinator(DataUpdateCoordinator[dict[Sensor, ValType]]):
             await asyncio.sleep(0.05)
             verified = True
             try:
-                await self.sunsynk.read_sensors([sensor])
-                if not self._write_applied(sensor, expected):
-                    await asyncio.sleep(0.1)
+                async with asyncio.timeout(self._read_timeout):
                     await self.sunsynk.read_sensors([sensor])
+                    if not self._write_applied(sensor, expected):
+                        await asyncio.sleep(0.1)
+                        await self.sunsynk.read_sensors([sensor])
                 verified = self._write_applied(sensor, expected)
             except Exception as err:
+                await self._reset_connection()
                 _LOGGER.warning(
                     "Wrote %s=%s but could not read it back: %s",
                     sensor.name,
                     value,
-                    err,
+                    _format_error(err),
                 )
             if not verified and not already_matches:
+                await self._reset_connection()
                 data = dict(self.state.values)
                 self.async_set_updated_data(data)
                 raise HomeAssistantError(

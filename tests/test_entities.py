@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
@@ -43,6 +45,7 @@ async def test_setup_creates_expected_entities(
     timeout = hass.states.get("sensor.sunsynk_test_rs485_timeouts")
     assert timeout is not None
     assert timeout.state == "0"
+    assert timeout.attributes["connection_resets"] == 0
     registry_entry = er.async_get(hass).async_get("sensor.sunsynk_test_rs485_timeouts")
     assert registry_entry is not None
     assert registry_entry.entity_category is EntityCategory.DIAGNOSTIC
@@ -203,6 +206,8 @@ async def test_write_failure_raises_home_assistant_error(
 
     with pytest.raises(HomeAssistantError, match="Failed to set"):
         await coordinator.async_write_sensor(sensor, 42)
+    assert coordinator.connection_resets == 1
+    assert fake_inverter.disconnect_calls == 1
 
 
 async def test_first_refresh_failure_retries_setup(
@@ -414,3 +419,110 @@ async def test_legacy_default_options_are_migrated(
     assert hass.states.get("sensor.sunsynk_test_pv2_voltage") is not None
     assert hass.states.get("number.sunsynk_test_prog1_power") is not None
     assert hass.states.get("select.sunsynk_test_prog6_time") is not None
+
+
+async def test_transient_read_failure_recovers_with_reconnect(
+    hass: HomeAssistant,
+    setup_entry,
+    fake_inverter: FakeHoldingUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read resets the connection and succeeds on the retry."""
+    monkeypatch.setattr("custom_components.sunsynk.coordinator.RETRY_DELAY", 0)
+    coordinator = setup_entry.runtime_data.coordinator
+    original_disconnect = fake_inverter.disconnect
+
+    async def _disconnect() -> None:
+        await original_disconnect()
+        fake_inverter.read_error = None
+
+    fake_inverter.disconnect = _disconnect
+    fake_inverter.read_error = TimeoutError("link dropped")
+    fake_inverter.registers[184] = 66
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert coordinator.connection_resets == 1
+    assert fake_inverter.disconnect_calls == 1
+    assert hass.states.get("sensor.sunsynk_test_battery_soc").state == "66"
+
+
+async def test_partial_read_failure_keeps_available_sensors(
+    hass: HomeAssistant,
+    setup_entry,
+    fake_inverter: FakeHoldingUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One failed register group does not take the whole inverter offline."""
+    coordinator = setup_entry.runtime_data.coordinator
+    original_read = fake_inverter.read_holding_registers
+
+    async def _read(address: int, count: int) -> list[int]:
+        if address <= 183 <= address + count - 1:
+            raise TimeoutError("one group failed")
+        return await original_read(address, count)
+
+    monkeypatch.setattr(fake_inverter, "read_holding_registers", _read)
+    fake_inverter.registers[184] = 77  # failed group: keep old value
+    fake_inverter.registers[194] = 0  # successful group: update value
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert coordinator.connection_resets == 1
+    assert hass.states.get("sensor.sunsynk_test_battery_soc").state == "55"
+    assert hass.states.get("binary_sensor.sunsynk_test_grid_connected").state == "off"
+
+
+async def test_repeated_full_failure_resets_both_attempts(
+    hass: HomeAssistant,
+    setup_entry,
+    fake_inverter: FakeHoldingUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persistent failures reset on every attempt and mark entities unavailable."""
+    monkeypatch.setattr("custom_components.sunsynk.coordinator.RETRY_DELAY", 0)
+    coordinator = setup_entry.runtime_data.coordinator
+    fake_inverter.read_error = TimeoutError("offline")
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert not coordinator.last_update_success
+    assert coordinator.connection_resets == 2
+    assert fake_inverter.disconnect_calls == 2
+    assert hass.states.get("sensor.sunsynk_test_battery_soc").state == "unavailable"
+
+
+async def test_hanging_read_is_timed_out_and_retried(
+    hass: HomeAssistant,
+    setup_entry,
+    fake_inverter: FakeHoldingUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An overall read timeout cancels a hung request and reconnects."""
+    monkeypatch.setattr("custom_components.sunsynk.coordinator.RETRY_DELAY", 0)
+    coordinator = setup_entry.runtime_data.coordinator
+    coordinator._read_timeout = 0.05
+    original_read = fake_inverter.read_holding_registers
+    first = True
+
+    async def _read(address: int, count: int) -> list[int]:
+        nonlocal first
+        if first:
+            first = False
+            await asyncio.sleep(10)
+        return await original_read(address, count)
+
+    monkeypatch.setattr(fake_inverter, "read_holding_registers", _read)
+    fake_inverter.registers[184] = 88
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_success
+    assert coordinator.connection_resets == 1
+    assert hass.states.get("sensor.sunsynk_test_battery_soc").state == "88"

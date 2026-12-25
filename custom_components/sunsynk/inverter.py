@@ -173,6 +173,24 @@ async def async_identify(sunsynk: Sunsynk) -> InverterIdentity:
     )
 
 
+async def async_reset_sunsynk_connection(sunsynk: Sunsynk) -> None:
+    """Drop the current link so the next request opens a fresh connection.
+
+    Unlike ``async_close_sunsynk`` this keeps a pooled Modbus connection
+    reusable: disconnect drops the socket/serial handle, and the next connect
+    or request transparently reconnects.
+    """
+    try:
+        if sunsynk.connection is not None:
+            await sunsynk.connection.disconnect()
+            return
+        disconnect = getattr(sunsynk.unit, "disconnect", None)
+        if disconnect is not None:
+            await disconnect()
+    except Exception as err:  # pragma: no cover - best effort cleanup
+        _LOGGER.debug("Error resetting inverter connection: %s", err)
+
+
 async def async_close_sunsynk(sunsynk: Sunsynk) -> None:
     """Close a Sunsynk instance that owns its connection."""
     try:

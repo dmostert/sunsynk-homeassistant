@@ -77,6 +77,7 @@ class FakeHoldingUnit:
         self.connected = True
         self.writes: list[tuple[int, list[int]]] = []
         self.read_calls = 0
+        self.disconnect_calls = 0
         self.read_error: Exception | None = None
         self.write_error: Exception | None = None
 
@@ -94,6 +95,10 @@ class FakeHoldingUnit:
         self.writes.append((address, list(values)))
         for offset, value in enumerate(values):
             self.registers[address + offset] = value & 0xFFFF
+
+    async def disconnect(self) -> None:
+        """Simulate dropping the inverter link."""
+        self.disconnect_calls += 1
 
 
 @pytest.fixture(autouse=True)

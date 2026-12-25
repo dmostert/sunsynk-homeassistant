@@ -74,6 +74,11 @@ class SunsynkTimeoutSensor(CoordinatorEntity[SunsynkCoordinator], SensorEntity):
         """Return the timeout count."""
         return int(getattr(self.coordinator.sunsynk, "timeouts", 0) or 0)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, int]:
+        """Return connection reset diagnostics."""
+        return {"connection_resets": self.coordinator.connection_resets}
+
 
 def _is_sensor_entity(sensor: Sensor) -> bool:
     """Return True when a visible sensor belongs on the sensor platform."""

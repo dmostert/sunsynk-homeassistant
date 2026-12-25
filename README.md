@@ -28,6 +28,10 @@ entities.
   sensors, override definition attributes, and tune Modbus polling parameters.
 - **Shared Modbus connections** — multiple inverters on the same TCP gateway or
   serial bus share one connection.
+- **Automatic connection recovery** — failed reads reset the Modbus/Solarman
+  link and retry within the same poll; partial register-group failures keep
+  available sensors online, and entities recover automatically on the next
+  successful poll.
 - **Local polling** — no cloud, no MQTT broker, and no add-on required.
 
 ## Installation
@@ -178,6 +182,12 @@ diagnostics.
   groups/sensors your inverter supports. Check the integration logs for Modbus
   read errors; the fault details are also in `HOME_ASSISTANT` logs under
   `custom_components.sunsynk` and `sunsynk`.
+- **Connection drops / entities became unavailable** — the integration resets
+  the connection after any read failure and retries automatically, both within
+  the same poll and on subsequent polls. If sensors only partially update, the
+  successful groups are kept. Check the logs for `Read attempt ... resetting the
+  connection` messages; the **RS485 timeouts** diagnostic sensor also reports a
+  `connection_resets` attribute.
 - **Slow or flaky reads** — raise *Message spacing* and *Timeout*, or use an
   mbusd gateway instead of direct serial.
 - **Entity IDs changed** — unique IDs are based on the inverter serial number
